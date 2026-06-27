@@ -2,7 +2,8 @@ import os
 import requests
 from dotenv import load_dotenv
 
-load_dotenv()
+ENV_PATH = os.getenv("ENV_PATH") or os.path.join(os.path.expanduser("~"), ".config", "jsnihan", ".env")
+load_dotenv(ENV_PATH)
 
 APP_KEY    = os.getenv("HANTU_APP_KEY")
 APP_SECRET = os.getenv("HANTU_APP_SECRET")

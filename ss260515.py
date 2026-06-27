@@ -1,11 +1,16 @@
+import os
 import yfinance as yf
 import requests
 import schedule
 import time
 from datetime import datetime
+from dotenv import load_dotenv
 
-TOKEN = "8762338901:AAEXc_4QmZ9l-haWyXzFkWHio66PP74opb4"
-CHAT_ID = "8378639949"
+ENV_PATH = os.getenv("ENV_PATH") or os.path.join(os.path.expanduser("~"), ".config", "jsnihan", ".env")
+load_dotenv(ENV_PATH)
+
+TOKEN = os.getenv("CHAT_TOKEN")
+CHAT_ID = os.getenv("CHAT_ID")
 
 def send_telegram(text):
     url = f"https://api.telegram.org/bot{TOKEN}/sendMessage"
