@@ -120,6 +120,7 @@ def confirm_in_console(message: str) -> bool:
 
 
 def main():
+    print (f'dryrun={DRY_RUN}')
     now = datetime.now()
     if now.weekday() >= 5:
         print(f"[{now}] 주말이라 건너뜀")
@@ -142,19 +143,12 @@ def main():
     qty = 0
 
     if rate <= -THRESHOLD_PCT:
-        if units_held < MAX_UNITS:
-            signal = "BUY"
-            qty = max(1, UNIT_AMOUNT // price)
-            reason = (
-                f"전일종가 {prev_close:,}원 → 현재가 {price:,}원으로 {rate:+.2f}% "
-                f"(기준 -{THRESHOLD_PCT}% 이하) 하락, 보유 {units_held}/{MAX_UNITS}유닛이라 매수 가능"
-            )
-        else:
-            signal = "SKIP_MAX_UNITS"
-            reason = (
-                f"전일종가 {prev_close:,}원 → 현재가 {price:,}원으로 {rate:+.2f}% 하락했으나 "
-                f"이미 {units_held}/{MAX_UNITS}유닛 보유 중이라 매수 보류"
-            )
+        signal = "BUY"
+        qty = max(1, UNIT_AMOUNT // price)
+        reason = (
+            f"전일종가 {prev_close:,}원 → 현재가 {price:,}원으로 {rate:+.2f}% "
+            f"(기준 -{THRESHOLD_PCT}% 이하) 하락, 보유 {units_held}유닛에 추가 매수"
+        )
     elif rate >= THRESHOLD_PCT:
         if units_held > 0:
             signal = "SELL"
