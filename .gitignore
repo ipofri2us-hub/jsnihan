@@ -5,3 +5,4 @@ __pycache__/
 output/
 trade_log*.csv
 *.log
+position/

@@ -1,8 +1,9 @@
 import os
+import time
 import requests
 from datetime import datetime
 
-from hantu_balance import get_access_token, get_balance
+from hanCore import get_access_token, get_balance
 
 TOKEN = os.getenv("CHAT_TOKEN")
 CHAT_ID = os.getenv("CHAT_ID")
@@ -15,6 +16,38 @@ def send_telegram(text):
         requests.post(url, data=payload)
     except Exception as e:
         print(f"[{datetime.now()}] 텔레그램 전송 에러: {e}")
+
+
+def _get_telegram_updates(offset=None):
+    url = f"https://api.telegram.org/bot{TOKEN}/getUpdates"
+    params = {"timeout": 0}
+    if offset is not None:
+        params["offset"] = offset
+    resp = requests.get(url, params=params, timeout=10)
+    resp.raise_for_status()
+    return resp.json().get("result", [])
+
+
+def confirm_via_telegram(message: str, timeout_sec: int = 300, poll_interval: int = 5) -> bool:
+    """텔레그램으로 메시지를 보내고, CHAT_ID로부터 "1" 답장이 올 때까지 대기한다.
+    timeout_sec 안에 "1"이 오지 않으면 False (취소)를 반환한다."""
+    updates = _get_telegram_updates()
+    offset = (updates[-1]["update_id"] + 1) if updates else None
+
+    send_telegram(message + "\n\n진행하려면 텔레그램으로 1 을 입력해서 답장하세요.")
+
+    deadline = time.time() + timeout_sec
+    while time.time() < deadline:
+        time.sleep(poll_interval)
+        updates = _get_telegram_updates(offset=offset)
+        for u in updates:
+            offset = u["update_id"] + 1
+            msg = u.get("message", {})
+            text = (msg.get("text") or "").strip()
+            chat_id = str(msg.get("chat", {}).get("id", ""))
+            if chat_id == str(CHAT_ID) and text == "1":
+                return True
+    return False
 
 
 def build_balance_message(data: dict) -> str:

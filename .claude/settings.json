@@ -1,0 +1,11 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(grep \"SHANNON_REBAL_DRY_RUN\" ~/.config/jsnihan/.env)",
+      "Read(//home/kjs0503/.config/jsnihan/**)",
+      "Bash(crontab -)",
+      "Bash(at 15:19)",
+      "Bash(grep -E \"DRY_RUN|CONFIRM\" ~/.config/jsnihan/.env)"
+    ]
+  }
+}
