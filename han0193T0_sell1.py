@@ -7,6 +7,7 @@
   실제 주문이 나간다. (즉시 자동 주문 금지 - 사람 확인 게이트, cron 무인 실행 대응)
 """
 import os
+import sys
 from datetime import datetime
 
 from hanCore import get_access_token
@@ -26,15 +27,18 @@ DRY_RUN = os.getenv("TRADE_DRY_RUN", "1").strip() != "0"
 
 
 def main():
-    print(f"dryrun={DRY_RUN}")
+    qty = int(sys.argv[1]) if len(sys.argv) > 1 else SELL_QTY
+    manual = len(sys.argv) > 1
+
     now = datetime.now()
-    if now.weekday() >= 5:
+    print(f"[{now}] dryrun={DRY_RUN} qty={qty} manual={manual}")
+    if not manual and now.weekday() >= 5:
         print(f"[{now}] 주말이라 건너뜀")
         return
 
     positions = load_positions()
-    if len(positions) < SELL_QTY:
-        print(f"[{now}] 보유 {len(positions)}주 < 매도 요청 {SELL_QTY}주, 건너뜀")
+    if len(positions) < qty:
+        print(f"[{now}] 보유 {len(positions)}주 < 매도 요청 {qty}주, 건너뜀")
         return
 
     token = get_access_token()
@@ -44,44 +48,45 @@ def main():
 
     action = "NONE"
     summary = (
-        f"<b>📉 0193T0 1주 매도 ({now.strftime('%Y-%m-%d %H:%M')})</b>\n"
-        f"현재가: {fill_price:,}원 / 매도수량: {SELL_QTY}주\n"
-        f"누적 보유: {len(positions)}주 → {len(positions) - SELL_QTY}주"
+        f"<b>0193T0 매도 ({now.strftime('%Y-%m-%d %H:%M')})</b>\n"
+        f"현재가: {fill_price:,}원 / 매도수량: {qty}주\n"
+        f"누적 보유: {len(positions)}주 → {len(positions) - qty}주"
     )
 
     if DRY_RUN:
         action = "DRY_RUN"
         send_telegram(summary + "\n[모의] SELL (실주문 없음)")
-        for _ in range(SELL_QTY):
+        for _ in range(qty):
             positions.pop(0)
         save_positions(positions)
     else:
         proceed = confirm_via_telegram(summary + "\nSELL 실주문 대기 중")
         if proceed:
-            result = place_order(token, STOCK_CODE, "SELL", SELL_QTY)
+            result = place_order(token, STOCK_CODE, "SELL", qty)
             action = "EXECUTED"
             odno = result.get("output", {}).get("ODNO") or result.get("output", {}).get("odno", "")
             fill_price = get_order_fill_price(token, odno) or fill_price
-            for _ in range(SELL_QTY):
+            for _ in range(qty):
                 positions.pop(0)
             save_positions(positions)
-            send_telegram(f"✅ SELL 주문 체결 요청 완료: {SELL_QTY}주 @ {fill_price:,}원\n{result.get('msg1', '')}")
+            send_telegram(f"SELL 주문 체결 요청 완료: {qty}주 @ {fill_price:,}원\n{result.get('msg1', '')}")
         else:
             action = "CANCELLED"
-            send_telegram("⏹ 사용자가 주문을 취소했습니다.")
+            send_telegram("사용자가 주문을 취소했습니다.")
 
     log_trade({
         "datetime": now.strftime("%Y-%m-%d %H:%M:%S"),
         "open_price": open_price,
         "fill_price": fill_price,
         "action": action,
-        "qty": -SELL_QTY if action != "NONE" else 0,
+        "qty": -qty if action != "NONE" else 0,
         "units_held_after": len(positions),
         "dry_run": DRY_RUN,
+        "manual": manual,
     })
 
     print(summary)
-    print(f"action={action} qty={SELL_QTY} units_held_after={len(positions)}")
+    print(f"action={action} qty={qty} units_held_after={len(positions)}")
 
 
 if __name__ == "__main__":

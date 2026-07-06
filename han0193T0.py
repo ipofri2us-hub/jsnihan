@@ -27,7 +27,7 @@ DRY_RUN      = os.getenv("TRADE_DRY_RUN", "1").strip() != "0"
 CONFIRM_TRADE = os.getenv("TRADE_CONFIRM", "1").strip() != "0"  # 0=자동 실행
 RUN_HOUR = int(os.getenv("TRADE_RUN_HOUR", "14"))
 
-LOG_FILE = os.path.join(os.path.dirname(__file__), "log", "trade_log_0193T0.csv")
+LOG_FILE = os.path.join(os.path.dirname(__file__), "log", "han", "trade_log_0193T0.csv")
 
 
 def get_price_info(token: str, code: str) -> dict:
@@ -129,18 +129,54 @@ def get_order_fill_price(token: str, odno: str) -> int:
     return 0
 
 
+LOG_FIELDS = [
+    "datetime", "prev_close", "price", "fill_price", "change_rate",
+    "signal", "action", "qty", "units_held_after", "reason", "dry_run", "fail_reason",
+]
+
+
+def get_buying_power(token: str, code: str, ord_unpr: int) -> int:
+    """국내주식 매수가능조회 -> 미수 없는 매수가능수량."""
+    url = f"{BASE_URL}/uapi/domestic-stock/v1/trading/inquire-psbl-order"
+    headers = {
+        "Content-Type": "application/json",
+        "authorization": f"Bearer {token}",
+        "appkey": APP_KEY,
+        "appsecret": APP_SECRET,
+        "tr_id": "TTTC8908R",
+        "custtype": "P",
+    }
+    params = {
+        "CANO": ACCT_NO,
+        "ACNT_PRDT_CD": ACCT_CODE,
+        "PDNO": code,
+        "ORD_UNPR": str(ord_unpr),
+        "ORD_DVSN": "01",
+        "CMA_EVLU_AMT_ICLD_YN": "N",
+        "OVRS_ICLD_YN": "N",
+    }
+    resp = requests.get(url, headers=headers, params=params)
+    resp.raise_for_status()
+    output = resp.json().get("output", {})
+    try:
+        return int(output.get("nrcvb_buy_qty", 0))
+    except ValueError:
+        return 0
+
+
 def log_trade(row: dict):
     is_new = not os.path.exists(LOG_FILE)
+    full_row = {k: row.get(k, "") for k in LOG_FIELDS}
     with open(LOG_FILE, "a", newline="", encoding="utf-8-sig") as f:
-        writer = csv.DictWriter(f, fieldnames=list(row.keys()))
+        writer = csv.DictWriter(f, fieldnames=LOG_FIELDS)
         if is_new:
             writer.writeheader()
-        writer.writerow(row)
+        writer.writerow(full_row)
 
 
 def main():
-    print (f'dryrun={DRY_RUN}')
     now = datetime.now()
+    print(f"[{now}] dryrun={DRY_RUN}")
     if now.weekday() >= 5:
         print(f"[{now}] 주말이라 건너뜀")
         return
@@ -186,6 +222,7 @@ def main():
     )
 
     fill_price = price  # DRY_RUN/취소/실패 시에는 현재가로 근사
+    fail_reason = ""
 
     if signal in ("BUY", "SELL"):
         if DRY_RUN:
@@ -198,15 +235,27 @@ def main():
                 send_telegram(summary + f"\n[자동 실행] {signal} {qty}주")
                 proceed = True
             if proceed:
-                result = place_order(token, STOCK_CODE, signal, qty)
-                if result.get("rt_cd") == "0":
-                    action = "EXECUTED"
-                    odno = result.get("output", {}).get("ODNO") or result.get("output", {}).get("odno", "")
-                    fill_price = get_order_fill_price(token, odno) or fill_price
-                    send_telegram(f"✅ {signal} 주문 체결 요청 완료: {qty}주 @ {fill_price:,}원\n{result.get('msg1', '')}")
-                else:
-                    action = "FAILED"
-                    send_telegram(f"❌ {signal} 주문 실패: {result.get('msg1', '')}")
+                if signal == "BUY":
+                    max_qty = get_buying_power(token, STOCK_CODE, price)
+                    if max_qty < 1:
+                        action = "SKIPPED_NO_FUNDS"
+                        fail_reason = "매수가능금액 부족 (매수가능수량 0)"
+                        send_telegram(f"⚠️ BUY 건너뜀: 매수가능금액 부족 (요청 {qty}주 @ {price:,}원)")
+                        qty = 0
+                    elif max_qty < qty:
+                        qty = max_qty
+                        send_telegram(f"⚠️ 매수가능금액 부족으로 수량 축소: {qty}주만 매수 시도")
+                if qty >= 1 and action != "SKIPPED_NO_FUNDS":
+                    result = place_order(token, STOCK_CODE, signal, qty)
+                    if result.get("rt_cd") == "0":
+                        action = "EXECUTED"
+                        odno = result.get("output", {}).get("ODNO") or result.get("output", {}).get("odno", "")
+                        fill_price = get_order_fill_price(token, odno) or fill_price
+                        send_telegram(f"✅ {signal} 주문 체결 요청 완료: {qty}주 @ {fill_price:,}원\n{result.get('msg1', '')}")
+                    else:
+                        action = "FAILED"
+                        fail_reason = (result.get("msg1") or "").strip()
+                        send_telegram(f"❌ {signal} 주문 실패: {fail_reason}")
             else:
                 action = "CANCELLED"
                 send_telegram("⏹ 사용자가 주문을 취소했습니다.")
@@ -224,6 +273,7 @@ def main():
         "qty": qty,
         "reason": reason,
         "dry_run": DRY_RUN,
+        "fail_reason": fail_reason,
     })
 
     print(summary)

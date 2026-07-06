@@ -1,11 +1,16 @@
 """
-0193T0 (SK하이닉스 레버리지) / 214980 (현금 ETF) Shannon 8:2 + 직전거래가 ±10% 전략
+0193T0 (SK하이닉스 레버리지) / 214980 (현금 ETF) Shannon 8:2 + 직전거래가 ±10%/±20% 2단계 전략
 - 평상시: 0193T0 80% / 214980 20% Shannon 밴드(±BAND_PCT%) 리밸런싱
-- 직전 거래가 대비 DIP_PCT% 이상 하락 시: 214980 전량 매도 → 0193T0 추가 매수 → 100%
-- 직전 거래가 대비 RECOVERY_PCT% 이상 상승 시: 추가분 전량 매도 → 214980 재매수 → 8:2 복귀
-  (직전 거래가 = 마지막으로 이 전략이 매수 또는 매도한 가격)
+- 직전 거래가 대비 DIP_PCT% 이상 하락 시: 214980 절반 매도 → 0193T0 절반 추가 매수 → dip_half 모드
+  (기준가는 갱신하지 않고 유지 - 2단계 트리거 기준으로 계속 사용)
+- dip_half 상태에서 (1단계와 동일한) 기준가 대비 DIP2_PCT% 이상 하락 시: 214980 잔여 전량 매도
+  → 0193T0 추가 매수 → dip_buy(100%) 모드 전환, 기준가를 이때 체결가로 갱신
+  (dip_half 상태에서 -DIP2_PCT%에 도달하지 못하면 별도 회복 조건 없이 계속 보유하며 감시만 함)
+- dip_buy(100%) 상태에서 기준가 대비 RECOVERY_PCT% 이상 상승 시: 딥매수분 전량 매도 → 214980 재매수
+  → 8:2 복귀, 기준가 갱신
+  (기준가 = 마지막으로 이 전략이 매수 또는 매도한 가격 - 8:2 밴드 리밸런싱 체결로도 갱신됨)
 - 보유 수량은 매 실행 시 잔고 API에서 실시간 조회 (state에 미저장)
-- state: last_trade_price / mode / dip_shares 만 저장
+- state: last_trade_price / mode(normal/dip_half/dip_buy) / dip_shares 만 저장
 - DRY_RUN=True: 실주문 없이 신호/텔레그램만, state 변경 없음
 - DRY_RUN=False: 텔레그램 "1" 확인 후 실주문, 체결 후 state 갱신
 """
@@ -18,7 +23,7 @@ from dotenv import load_dotenv
 ENV_PATH = os.getenv("ENV_PATH") or os.path.join(os.path.expanduser("~"), ".config", "jsnihan", ".env")
 load_dotenv(ENV_PATH)
 
-from hanCore import get_access_token, get_balance
+from hanCore import get_access_token, get_balance, format_balance
 from han0193T0 import get_price_info, place_order, get_order_fill_price
 from hanBalance import send_telegram, confirm_via_telegram
 
@@ -27,14 +32,15 @@ CASH_CODE     = os.getenv("CASH_STOCK_CODE", "214980")
 STOCK_RATIO   = float(os.getenv("SHANNON_STOCK_RATIO", "0.8"))
 BAND_PCT      = float(os.getenv("SHANNON_BAND_PCT", "5.0"))
 DIP_PCT       = float(os.getenv("SHANNON_DIP_PCT", "10.0"))
+DIP2_PCT      = float(os.getenv("SHANNON_DIP2_PCT", "20.0"))
 RECOVERY_PCT  = float(os.getenv("SHANNON_RECOVERY_PCT", "10.0"))
 INIT_CAPITAL  = int(os.getenv("SHANNON_INIT_CAPITAL", "10000000"))
 DRY_RUN        = os.getenv("REBAL_DRY_RUN", "1").strip() != "0"  # Shannon 전용 (딥바이/매도 + 리밸)
 DIP_CONFIRM   = os.getenv("SHANNON_DIP_CONFIRM",   "1").strip() != "0"  # 등락 매수/매도 확인
 REBAL_CONFIRM = os.getenv("SHANNON_REBAL_CONFIRM", "1").strip() != "0"  # Shannon 리밸 확인
 
-STATE_FILE = os.path.join(os.path.dirname(__file__), "position", "shannon82_state.json")
-LOG_FILE   = os.path.join(os.path.dirname(__file__), "log", "trade_log_shannon82.csv")
+STATE_FILE = os.path.join(os.path.dirname(__file__), "position", "han", "shannon82_state.json")
+LOG_FILE   = os.path.join(os.path.dirname(__file__), "log", "han", "trade_log_shannon82.csv")
 
 LOG_FIELDS = [
     "datetime", "mode", "stock_price", "prev_close", "cash_price",
@@ -115,8 +121,8 @@ def do_order(token, code: str, side: str, qty: int, est_price: int) -> tuple[int
 
 
 def main():
-    print(f"DRY_RUN={DRY_RUN} (REBAL_DRY_RUN)")
     now = datetime.now()
+    print(f"[{now}] DRY_RUN={DRY_RUN} (REBAL_DRY_RUN)")
     if now.weekday() >= 5:
         print(f"[{now}] 주말이라 건너뜀")
         return
@@ -134,6 +140,12 @@ def main():
 
     # 실제 잔고에서 수량 조회
     balance     = get_balance(token)
+    out_dir = os.path.join(os.path.dirname(__file__), "output", "han")
+    os.makedirs(out_dir, exist_ok=True)
+    fname = now.strftime("%Y%m%d_%H%M%S") + "_shannon.txt"
+    with open(os.path.join(out_dir, fname), "w", encoding="utf-8") as f:
+        f.write(format_balance(balance))
+
     holdings    = {h["pdno"]: int(h["hldg_qty"]) for h in balance.get("output1", [])}
     shares      = float(holdings.get(STOCK_CODE, 0))
     cash_shares = float(holdings.get(CASH_CODE, 0))
@@ -305,18 +317,76 @@ def main():
         else:
             send_telegram(summary)
 
-    # ── 일반 모드: 직전 거래가 -DIP_PCT% 매수 감시 + 8:2 리밸런싱 ───
-    else:
-        if stock_price <= buy_trigger and cash_shares >= 1:
+    # ── 딥바이 절반 모드: 직전 거래가 -DIP2_PCT% 2차 전량매수 감시 (회복 조건 없음) ─
+    elif mode == "dip_half":
+        if last_trade_price <= 0:
+            send_telegram("⚠️ last_trade_price=0 이상 상태 - state 파일 수동 확인 필요")
+            return
+
+        dip2_trigger = last_trade_price * (1 - DIP2_PCT / 100)
+        progress_pct = (stock_price / last_trade_price - 1) * 100
+        summary = (
+            f"<b>📊 Shannon 딥바이 절반 모드 ({now.strftime('%Y-%m-%d %H:%M')})</b>\n"
+            f"0193T0: {stock_price:,}원 | 기준가: {last_trade_price:,}원 ({progress_pct:+.1f}%)\n"
+            f"2차 매수 기준: {dip2_trigger:,.0f}원 (-{DIP2_PCT:.0f}%) | 1차 딥매수분: {dip_shares:.0f}주"
+        )
+
+        if stock_price <= dip2_trigger and cash_shares >= 1:
             signal    = "BUY_STOCK"
             cash_qty  = int(cash_shares)
             stock_qty = int(cash_qty * cash_price // stock_price)
+            summary  += f"\n🎯 2차 매수 기준 도달! 214980 {cash_qty}주 전량 매도 + 0193T0 {stock_qty}주 추가 매수 → 100% 딥바이 전환"
+
+            if DRY_RUN:
+                action = "DRY_RUN"
+                send_telegram(summary + "\n[모의] (실주문 없음)")
+            else:
+                proceed = gate(summary, DIP_CONFIRM)
+                if proceed:
+                    c_fill, a1 = do_order(token, CASH_CODE, "SELL", cash_qty, cash_price)
+                    if a1 == "FAILED":
+                        action = "FAILED"
+                    else:
+                        cur_s = get_price_info(token, STOCK_CODE)["price"] or stock_price
+                        stock_qty_buy = int(cash_qty * c_fill // cur_s)
+                        s_fill, a2 = do_order(token, STOCK_CODE, "BUY", stock_qty_buy, cur_s)
+                        if a2 == "EXECUTED":
+                            state.update({
+                                "mode": "dip_buy",
+                                "dip_shares": dip_shares + float(stock_qty_buy),
+                                "last_trade_price": s_fill,
+                            })
+                            action = "EXECUTED"
+                            send_telegram(
+                                f"✅ 2차 딥 BUY {stock_qty_buy}주 @ {s_fill:,}원\n"
+                                f"214980 {cash_qty}주 매도 @ {c_fill:,}원\n"
+                                f"100% 주식 모드 전환 | 매도 목표: {s_fill*(1+RECOVERY_PCT/100):,.0f}원\n"
+                                f"새 기준가: {s_fill:,}원"
+                            )
+                        else:
+                            action = "PARTIAL"
+                            send_telegram("⚠️ 2차 딥BUY 실패: 214980 매도됐지만 0193T0 매수 실패 - 수동 매수 필요")
+                        save_state(state)
+                else:
+                    action = "CANCELLED"
+                    send_telegram("⏹ 주문 취소됨")
+        else:
+            send_telegram(summary)
+
+    # ── 일반 모드: 직전 거래가 -DIP_PCT% 1차 절반매수 + 8:2 리밸런싱 ───
+    else:
+        if stock_price <= buy_trigger and cash_shares >= 1:
+            signal    = "BUY_STOCK"
+            half_cash_shares = int(cash_shares) // 2
+            cash_qty  = half_cash_shares if half_cash_shares >= 1 else int(cash_shares)
+            stock_qty = int(cash_qty * cash_price // stock_price)
+            dip2_trigger = last_trade_price * (1 - DIP2_PCT / 100)
             summary = (
-                f"<b>📉 Shannon 매수 신호! ({now.strftime('%Y-%m-%d %H:%M')})</b>\n"
+                f"<b>📉 Shannon 1차 딥매수 신호! ({now.strftime('%Y-%m-%d %H:%M')})</b>\n"
                 f"직전거래가: {last_trade_price:,}원 → 현재가: {stock_price:,}원 "
                 f"({(stock_price/last_trade_price-1)*100:+.1f}%, 기준 -{DIP_PCT:.0f}%)\n"
-                f"214980 {cash_qty}주 전량 매도 + 0193T0 {stock_qty}주 추가 매수\n"
-                f"매도 목표: {stock_price*(1+RECOVERY_PCT/100):,.0f}원 (+{RECOVERY_PCT:.0f}%)"
+                f"214980 {cash_qty}주(보유 절반) 매도 + 0193T0 {stock_qty}주 추가 매수\n"
+                f"2차 매수 기준: {dip2_trigger:,.0f}원 (-{DIP2_PCT:.0f}%, 기준가 유지)"
             )
             if DRY_RUN:
                 action = "DRY_RUN"
@@ -332,18 +402,16 @@ def main():
                         stock_qty_buy = int(cash_qty * c_fill // cur_s)
                         s_fill, a2 = do_order(token, STOCK_CODE, "BUY", stock_qty_buy, cur_s)
                         if a2 == "EXECUTED":
-                            state.update({"mode": "dip_buy", "dip_shares": float(stock_qty_buy),
-                                          "last_trade_price": s_fill})
+                            state.update({"mode": "dip_half", "dip_shares": float(stock_qty_buy)})
                             action = "EXECUTED"
                             send_telegram(
-                                f"✅ 딥 BUY {stock_qty_buy}주 @ {s_fill:,}원\n"
+                                f"✅ 1차 딥 BUY {stock_qty_buy}주 @ {s_fill:,}원 (절반)\n"
                                 f"214980 {cash_qty}주 매도 @ {c_fill:,}원\n"
-                                f"100% 주식 모드 | 매도 목표: {s_fill*(1+RECOVERY_PCT/100):,.0f}원\n"
-                                f"새 직전거래가: {s_fill:,}원"
+                                f"기준가 유지: {last_trade_price:,}원 | 2차 매수 기준: {dip2_trigger:,.0f}원"
                             )
                         else:
                             action = "PARTIAL"
-                            send_telegram("⚠️ 딥BUY 실패: 214980 매도됐지만 0193T0 매수 실패 - 수동 매수 필요")
+                            send_telegram("⚠️ 1차 딥BUY 실패: 214980 매도됐지만 0193T0 매수 실패 - 수동 매수 필요")
                         save_state(state)
                 else:
                     action = "CANCELLED"
@@ -404,13 +472,22 @@ def main():
                                 action = "FAILED"
 
                     if action == "EXECUTED":
+                        state["last_trade_price"] = s_fill
+                        save_state(state)
                         send_telegram(
                             f"✅ 리밸런싱 완료\n"
-                            f"0193T0 {stock_qty}주 / 214980 {cash_qty}주"
+                            f"0193T0 {stock_qty}주 / 214980 {cash_qty}주\n"
+                            f"새 직전거래가: {s_fill:,}원"
                         )
                 else:
                     action = "CANCELLED"
                     send_telegram("⏹ 주문 취소됨")
+
+    if action in ("EXECUTED", "PARTIAL"):
+        balance     = get_balance(token)
+        holdings    = {h["pdno"]: int(h["hldg_qty"]) for h in balance.get("output1", [])}
+        shares      = float(holdings.get(STOCK_CODE, 0))
+        cash_shares = float(holdings.get(CASH_CODE, 0))
 
     log_trade({
         "datetime": now.strftime("%Y-%m-%d %H:%M:%S"),

@@ -10,6 +10,7 @@
 import csv
 import json
 import os
+import sys
 import time
 from datetime import datetime
 
@@ -24,8 +25,8 @@ BUY_QTY = int(os.getenv("TRADE_BUY1_QTY", "1"))
 
 DRY_RUN = os.getenv("TRADE_DRY_RUN", "1").strip() != "0"
 
-STATE_FILE = os.path.join(os.path.dirname(__file__), "position", "positions_0193T0_buy1.json")
-LOG_FILE = os.path.join(os.path.dirname(__file__), "log", "trade_log_0193T0_buy1.csv")
+STATE_FILE = os.path.join(os.path.dirname(__file__), "position", "han", "positions_0193T0_buy1.json")
+LOG_FILE = os.path.join(os.path.dirname(__file__), "log", "han", "trade_log_0193T0_buy1.csv")
 
 
 def get_open_price(token: str, code: str) -> dict:
@@ -110,9 +111,12 @@ def log_trade(row: dict):
 
 
 def main():
-    print(f"dryrun={DRY_RUN}")
+    qty = int(sys.argv[1]) if len(sys.argv) > 1 else BUY_QTY
+    manual = len(sys.argv) > 1
+
     now = datetime.now()
-    if now.weekday() >= 5:
+    print(f"[{now}] dryrun={DRY_RUN} qty={qty} manual={manual}")
+    if not manual and now.weekday() >= 5:
         print(f"[{now}] 주말이라 건너뜀")
         return
 
@@ -124,9 +128,9 @@ def main():
 
     action = "NONE"
     summary = (
-        f"<b>📈 0193T0 매일 시가 1주 매수 ({now.strftime('%Y-%m-%d %H:%M')})</b>\n"
-        f"시가: {open_price:,}원 / 매수수량: {BUY_QTY}주\n"
-        f"누적 보유: {len(positions)}주 → {len(positions) + BUY_QTY}주"
+        f"<b>0193T0 매수 ({now.strftime('%Y-%m-%d %H:%M')})</b>\n"
+        f"시가: {open_price:,}원 / 매수수량: {qty}주\n"
+        f"누적 보유: {len(positions)}주 → {len(positions) + qty}주"
     )
 
     fill_price = info["price"]  # DRY_RUN/취소 시에는 현재가로 근사
@@ -134,34 +138,35 @@ def main():
     if DRY_RUN:
         action = "DRY_RUN"
         send_telegram(summary + "\n[모의] BUY (실주문 없음)")
-        positions.append({"date": now.strftime("%Y-%m-%d"), "price": fill_price, "qty": BUY_QTY})
+        positions.append({"date": now.strftime("%Y-%m-%d"), "price": fill_price, "qty": qty})
         save_positions(positions)
     else:
         proceed = confirm_via_telegram(summary + "\nBUY 실주문 대기 중")
         if proceed:
-            result = place_order(token, STOCK_CODE, "BUY", BUY_QTY)
+            result = place_order(token, STOCK_CODE, "BUY", qty)
             action = "EXECUTED"
             odno = result.get("output", {}).get("ODNO") or result.get("output", {}).get("odno", "")
             fill_price = get_order_fill_price(token, odno) or fill_price
-            positions.append({"date": now.strftime("%Y-%m-%d"), "price": fill_price, "qty": BUY_QTY})
+            positions.append({"date": now.strftime("%Y-%m-%d"), "price": fill_price, "qty": qty})
             save_positions(positions)
-            send_telegram(f"✅ BUY 주문 체결 요청 완료: {BUY_QTY}주 @ {fill_price:,}원\n{result.get('msg1', '')}")
+            send_telegram(f"BUY 주문 체결 요청 완료: {qty}주 @ {fill_price:,}원\n{result.get('msg1', '')}")
         else:
             action = "CANCELLED"
-            send_telegram("⏹ 사용자가 주문을 취소했습니다.")
+            send_telegram("사용자가 주문을 취소했습니다.")
 
     log_trade({
         "datetime": now.strftime("%Y-%m-%d %H:%M:%S"),
         "open_price": open_price,
         "fill_price": fill_price,
         "action": action,
-        "qty": BUY_QTY,
+        "qty": qty,
         "units_held_after": len(positions),
         "dry_run": DRY_RUN,
+        "manual": manual,
     })
 
     print(summary)
-    print(f"action={action} qty={BUY_QTY} units_held_after={len(positions)}")
+    print(f"action={action} qty={qty} units_held_after={len(positions)}")
 
 
 if __name__ == "__main__":
